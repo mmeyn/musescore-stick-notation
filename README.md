@@ -7,6 +7,7 @@ Ein Plugin für [MuseScore Studio](https://musescore.org) 4.4+, das normale Nota
 ## Funktionen
 
 - **Notation vereinfachen** (unabhängig zuschaltbar): blendet Notenlinien, Hilfslinien, Schlüssel, Vorzeichen (Tonart) und Versetzungszeichen (einzelne Akzidenzien) aus.
+  - Optional **Linienabstand verringern**: rückt die (unsichtbaren) Notenlinien aller Systeme zusammen, sodass die Notenköpfe den Tonhöhenverlauf nur noch ungefähr nachzeichnen und sich Intervalle nicht direkt ablesen lassen. Der Abstand ist von 10 % bis 100 % (normal) einstellbar, vorbelegt sind 75 %.
 - **Solmisationssilben hinzufügen** (unabhängig zuschaltbar): schreibt für jede Note die passende Silbe als neue Liedtext-Strophe.
 - **„Wo liegt do?“** frei einstellbar:
   - Dur-Grundton der aktuellen Tonart
@@ -55,6 +56,7 @@ Nach „Anwenden“ lässt sich der gesamte Vorgang mit **Strg+Z** als ein Schri
 - Die Silbe wird pro Akkord an die höchste Stimme vergeben; bei mehrstimmigen Akkorden wird aktuell keine Silbe pro Einzelton vergeben.
 - Ganze und halbe Pausen bekommen beim Vereinfachen keine alternativen SMuFL-Glyphen mit Notenlinien-Ansätzen (wie sie z. B. bei Perkussions-Systemen mit weniger Linien automatisch erscheinen). Zwei Ansätze wurden ausprobiert und wieder verworfen: (1) `rest.symbol` direkt setzen – die Plugin-API dokumentiert dieses Property ohnehin nur für Symbole, Artikulation, Fermaten und Atemzeichen, nicht für Pausen, und zeigte keine Wirkung; (2) die Pause ausblenden und ein eigenes Symbol-Element mit dem Glyphnamen überlagern – der Glyph stimmte weiterhin nicht, zusätzlich brach das die nachfolgende Silben-Erzeugung ab (siehe Fehlerisolierung unten). Ohne Notenlinien „schweben" ganze/halbe Pausen also ohne Bezugslinie.
 - Notenlinien/Hilfslinien lassen sich nur für die gesamte Partitur ausblenden, nicht pro Notensystem oder Taktbereich – dafür gibt es aktuell keinen funktionierenden Weg über die Plugin-API. Zwei Ansätze wurden untersucht und sind beide an Bugs in MuseScore selbst gescheitert (Fundstellen im Quellcode, siehe Git-Historie): `StaffTypeChange`-Elemente stürzen bei jedem Property-Zugriff ab, da `newElement()` das interne `StaffType`-Objekt nie initialisiert; `Staff.staffInvisible` (seit MuseScore 4.6) lässt sich zwar lesen, das Schreiben wird aber stillschweigend ignoriert, da `Staff::setProperty()` dafür keinen Fall behandelt. Bei aktiver Bereichsauswahl werden deshalb nur Schlüssel, Vorzeichen und Versetzungszeichen innerhalb der Auswahl ausgeblendet; die Notenlinien selbst bleiben unangetastet.
+- Auch „Linienabstand verringern“ wirkt nur ohne Bereichsauswahl; der Dialog weist bei markiertem Bereich auf beide Einschränkungen hin. Der Abstand wird am Anfang jedes Notensystems gesetzt; spätere Notensystemtyp-Wechsel in der Partitur behalten ihren eigenen Abstand.
 
 ## Lizenz
 

@@ -15,8 +15,15 @@ MuseScore {
     pluginType: "dialog"
     requiresScore: true
 
-    width: 480
-    height: 680
+    // MuseScore sizes the dialog window after the plugin's implicit size and
+    // follows later changes, so the height simply tracks the content. It is
+    // capped for small screens, where the content then scrolls. The screen
+    // height can be 0 as long as the item is not shown in a window yet.
+    implicitWidth: 880
+    implicitHeight: Screen.desktopAvailableHeight > 0
+        ? Math.min(mainLayout.implicitHeight + 2 * mainLayout.anchors.margins,
+                   Screen.desktopAvailableHeight - 80)
+        : mainLayout.implicitHeight + 2 * mainLayout.anchors.margins
 
     // Official MuseScore 4.4 porting notes (musescore.org/en/node/337468):
     // "In MU4.4, Qt.labs.settings has been integrated in the Musescore
@@ -37,6 +44,30 @@ MuseScore {
         property string presetId: "besAbdunkeln"
         property bool useShortForm: false
         property bool skipTiedNotes: true
+        property bool reduceLineDistance: false
+        property real lineDistance: 0.75     // in spatium units, 1 = normal
+    }
+
+    // The dialog shows the line distance as a percentage of the normal one,
+    // settings and MuseScore use spatium units (1 = 100 %).
+    readonly property int minLineDistancePercent: 10
+    readonly property int maxLineDistancePercent: 100
+    property bool hasRangeSelection: false
+
+    // Takes a percentage, with a German decimal comma or a dot, and returns
+    // it in spatium units; NaN for anything that is not a number within the
+    // allowed range.
+    function parseLineDistance(text) {
+        var trimmed = text.trim();
+        if (!/^(\d+([.,]\d*)?|[.,]\d+)$/.test(trimmed)) return NaN;
+        var percent = parseFloat(trimmed.replace(",", "."));
+        return (percent >= minLineDistancePercent && percent <= maxLineDistancePercent)
+            ? percent / 100 : NaN;
+    }
+
+    function formatLineDistance(value) {
+        // Rounding hides floating point noise (0.57 * 100 = 56.999...).
+        return String(Math.round(value * 10000) / 100).replace(".", ",");
     }
 
     // German pitch names for the "feste Tonhöhe" picker: naturals, both the
@@ -102,20 +133,24 @@ MuseScore {
     }
 
     ColumnLayout {
+        id: mainLayout
         anchors.fill: parent
         anchors.margins: 16
         spacing: 12
 
-        // The dialog's fixed height can't guarantee enough room for every
-        // combination of visible options (and font/DPI settings vary by
-        // system), so the variable-height part scrolls instead of pushing
-        // the Abbrechen/Anwenden buttons below the window's bottom edge.
+        // Normally everything fits without scrolling. If the screen is too
+        // small for that, the content scrolls instead of pushing the
+        // Abbrechen/Anwenden buttons below the window's bottom edge.
         ScrollView {
             id: scrollArea
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            // Permanently visible whenever something is cut off - otherwise
+            // there is no hint that the content scrolls at all.
+            ScrollBar.vertical.policy: contentHeight > availableHeight
+                ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
 
             ColumnLayout {
                 // Bind to availableWidth (the actual viewport), not
@@ -123,7 +158,7 @@ MuseScore {
                 // internal content item, which grows to fit this column's
                 // own implicit width instead of constraining it, letting
                 // the dialog balloon sideways.
-                width: scrollArea.availableWidth
+                width: scrollArea.availableWidth - 12 // room for the scroll bar
                 spacing: 12
 
         Label {
@@ -144,114 +179,176 @@ MuseScore {
             Layout.fillWidth: true
             opacity: 0.8
         }
-
-        GroupBox {
-            title: "Aktionen"
+        // Some changes only exist score-wide; say so up front instead of
+        // locking single options.
+        Label {
+            visible: root.hasRangeSelection
+            text: "Hinweis: Notenlinien und Hilfslinien ausblenden sowie den Linienabstand verringern geht nur für die gesamte Partitur. Bei einem markierten Bereich bleiben die Notenlinien unverändert."
+            color: "#9a5b00"
+            font.pixelSize: 11
+            wrapMode: Text.WordWrap
             Layout.fillWidth: true
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 4
-                CheckBox {
-                    id: simplifyCheck
-                    text: "Notation vereinfachen"
-                    checked: settings.simplifyNotation
-                    onToggled: settings.simplifyNotation = checked
-                }
-                Label {
-                    text: "Blendet Notenlinien, Hilfslinien, Schlüssel, Vorzeichen und Versetzungszeichen aus."
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 24
-                    opacity: 0.7
-                }
-                CheckBox {
-                    id: syllablesCheck
-                    text: "Solmisationssilben hinzufügen"
-                    checked: settings.addSyllables
-                    onToggled: settings.addSyllables = checked
-                }
-                Label {
-                    text: "Schreibt die Tonhöhe jeder Note als Solmisationssilbe in den Liedtext (neue Strophe)."
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 24
-                    opacity: 0.7
-                }
-            }
         }
 
-        GroupBox {
-            title: "Solmisation"
+        RowLayout {
             Layout.fillWidth: true
-            visible: syllablesCheck.checked
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 8
+            spacing: 12
 
-                Label { text: "Wo liegt „do“?" }
-                ComboBox {
-                    id: doModeCombo
-                    Layout.fillWidth: true
-                    model: ["Dur-Grundton der Tonart", "Moll-Grundton der Tonart", "Feste Tonhöhe"]
-                    currentIndex: settings.doMode === "major" ? 0 : (settings.doMode === "minor" ? 1 : 2)
-                    onActivated: function(index) { settings.doMode = (index === 0 ? "major" : (index === 1 ? "minor" : "fixed")); }
-                }
-
-                RowLayout {
-                    visible: doModeCombo.currentIndex === 2
-                    spacing: 8
-                    Label { text: "Tonhöhe für „do“:" }
-                    ComboBox {
-                        id: pitchCombo
-                        model: root.pitchChoiceLabels()
-                        currentIndex: root.pitchChoiceIndex(settings.doFixedLetter, settings.doFixedAcc)
-                        onActivated: function(index) {
-                            settings.doFixedLetter = root.doPitchChoices[index].letter;
-                            settings.doFixedAcc = root.doPitchChoices[index].acc;
+            GroupBox {
+                title: "Aktionen"
+                // Same preferred width on both boxes: they share the row
+                // evenly, whatever their contents would ask for.
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 4
+                    CheckBox {
+                        id: simplifyCheck
+                        text: "Notation vereinfachen"
+                        checked: settings.simplifyNotation
+                        onToggled: settings.simplifyNotation = checked
+                    }
+                    Label {
+                        text: "Blendet Notenlinien, Hilfslinien, Schlüssel, Vorzeichen und Versetzungszeichen aus."
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 24
+                        opacity: 0.7
+                    }
+                    RowLayout {
+                        Layout.leftMargin: 24
+                        spacing: 8
+                        enabled: simplifyCheck.checked
+                        CheckBox {
+                            id: lineDistanceCheck
+                            text: "Linienabstand verringern"
+                            checked: settings.reduceLineDistance
+                            onToggled: settings.reduceLineDistance = checked
                         }
+                        TextField {
+                            id: lineDistanceField
+                            Layout.preferredWidth: 64
+                            enabled: lineDistanceCheck.checked
+                            text: root.formatLineDistance(settings.lineDistance)
+                            readonly property bool valid: !isNaN(root.parseLineDistance(text))
+                            // Store every valid keystroke right away, so clicking
+                            // "Anwenden" while the field still has focus can't
+                            // lose the new value.
+                            onTextEdited: {
+                                var value = root.parseLineDistance(text);
+                                if (!isNaN(value)) settings.lineDistance = value;
+                            }
+                        }
+                        Label { text: "%" }
+                    }
+                    Label {
+                        text: lineDistanceField.valid
+                            ? "Rückt die Notenköpfe zusammen, sodass der Tonhöhenverlauf nur ungefähr erkennbar ist (normal: 100 %)."
+                            : "Bitte eine Zahl von " + root.minLineDistancePercent
+                              + " bis " + root.maxLineDistancePercent + " eingeben."
+                        color: lineDistanceField.valid ? palette.windowText : "#a71a1a"
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 48
+                        opacity: 0.7
+                    }
+                    CheckBox {
+                        id: syllablesCheck
+                        text: "Solmisationssilben hinzufügen"
+                        checked: settings.addSyllables
+                        onToggled: settings.addSyllables = checked
+                    }
+                    Label {
+                        text: "Schreibt die Tonhöhe jeder Note als Solmisationssilbe in den Liedtext (neue Strophe)."
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 24
+                        opacity: 0.7
                     }
                 }
+            }
 
-                Label { text: "Silben-System" }
-                ComboBox {
-                    id: presetCombo
-                    Layout.fillWidth: true
-                    model: root.presetLabels()
-                    currentIndex: root.presetIndexForId(settings.presetId)
-                    onActivated: function(index) { settings.presetId = Presets.PRESET_ORDER[index]; }
-                }
+            GroupBox {
+                title: "Solmisation"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                // Greyed out rather than hidden, so the other column doesn't
+                // jump around.
+                enabled: syllablesCheck.checked
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 8
 
-                CheckBox {
-                    id: shortFormCheck
-                    text: "Unalterierte Töne als Kurzform (d r m f s l t)"
-                    checked: settings.useShortForm
-                    onToggled: settings.useShortForm = checked
-                }
-                Label {
-                    text: "Alterierte Töne werden immer als volle Silbe geschrieben (z. B. „ri“), damit sie auffallen."
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 24
-                    opacity: 0.7
-                }
+                    Label { text: "Wo liegt „do“?" }
+                    ComboBox {
+                        id: doModeCombo
+                        Layout.fillWidth: true
+                        model: ["Dur-Grundton der Tonart", "Moll-Grundton der Tonart", "Feste Tonhöhe"]
+                        currentIndex: settings.doMode === "major" ? 0 : (settings.doMode === "minor" ? 1 : 2)
+                        onActivated: function(index) { settings.doMode = (index === 0 ? "major" : (index === 1 ? "minor" : "fixed")); }
+                    }
 
-                CheckBox {
-                    id: skipTiedCheck
-                    text: "Silben bei gebundenen Noten weglassen"
-                    checked: settings.skipTiedNotes
-                    onToggled: settings.skipTiedNotes = checked
+                    RowLayout {
+                        visible: doModeCombo.currentIndex === 2
+                        spacing: 8
+                        Label { text: "Tonhöhe für „do“:" }
+                        ComboBox {
+                            id: pitchCombo
+                            model: root.pitchChoiceLabels()
+                            currentIndex: root.pitchChoiceIndex(settings.doFixedLetter, settings.doFixedAcc)
+                            onActivated: function(index) {
+                                settings.doFixedLetter = root.doPitchChoices[index].letter;
+                                settings.doFixedAcc = root.doPitchChoices[index].acc;
+                            }
+                        }
+                    }
+
+                    Label { text: "Silben-System" }
+                    ComboBox {
+                        id: presetCombo
+                        Layout.fillWidth: true
+                        model: root.presetLabels()
+                        currentIndex: root.presetIndexForId(settings.presetId)
+                        onActivated: function(index) { settings.presetId = Presets.PRESET_ORDER[index]; }
+                    }
+
+                    CheckBox {
+                        id: shortFormCheck
+                        text: "Unalterierte Töne als Kurzform (d r m f s l t)"
+                        checked: settings.useShortForm
+                        onToggled: settings.useShortForm = checked
+                    }
+                    Label {
+                        text: "Alterierte Töne werden immer als volle Silbe geschrieben (z. B. „ri“), damit sie auffallen."
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 24
+                        opacity: 0.7
+                    }
+
+                    CheckBox {
+                        id: skipTiedCheck
+                        text: "Silben bei gebundenen Noten weglassen"
+                        checked: settings.skipTiedNotes
+                        onToggled: settings.skipTiedNotes = checked
+                    }
                 }
             }
-        }
+        } // end two-column RowLayout
 
             } // end inner ColumnLayout
         } // end ScrollView
 
         Label {
             id: statusLabel
+            visible: text !== ""
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: "#1a7a1a"
@@ -267,7 +364,11 @@ MuseScore {
             Button {
                 text: "Anwenden"
                 highlighted: true
-                enabled: simplifyCheck.checked || syllablesCheck.checked
+                // An invalid number only blocks applying while it would
+                // actually be used.
+                enabled: (simplifyCheck.checked || syllablesCheck.checked)
+                    && !(simplifyCheck.checked && lineDistanceCheck.checked
+                         && !lineDistanceField.valid)
                 onClicked: root.applyAndClose()
             }
         }
@@ -297,6 +398,14 @@ MuseScore {
                     simplifyNotation();
                 } catch (e) {
                     console.log("Stick-Notation: Fehler beim Vereinfachen der Notation: " + e);
+                }
+            }
+            if (settings.simplifyNotation && settings.reduceLineDistance
+                    && !curScore.selection.isRange) {
+                try {
+                    reduceLineDistance();
+                } catch (e) {
+                    console.log("Stick-Notation: Fehler beim Verringern des Linienabstands: " + e);
                 }
             }
             if (settings.addSyllables) {
@@ -409,6 +518,29 @@ MuseScore {
         }
     }
 
+    // Sets the line distance of every staff. The plugin API can read a
+    // staff's line distance but not write it, so this goes through a staff
+    // type change in the first measure: MuseScore applies its properties
+    // there to the staff's base staff type, which keeps them after the
+    // element (and its on-screen marker) has been removed again.
+    function reduceLineDistance() {
+        var cursor = curScore.newCursor();
+        for (var staffIdx = 0; staffIdx < curScore.nstaves; staffIdx++) {
+            cursor.staffIdx = staffIdx;
+            cursor.voice = 0;
+            cursor.rewind(0); // 0 = score start
+            if (!cursor.segment || cursor.tick !== 0) continue;
+
+            var change = newElement(Element.STAFFTYPE_CHANGE);
+            cursor.add(change);
+            // The order matters: a staff type change only gets its internal
+            // StaffType object when it is added to a measure. Writing any
+            // property before that crashes MuseScore.
+            change.lineDistance = settings.lineDistance;
+            removeElement(change);
+        }
+    }
+
     // Adds the solmization syllable of each chord's highest note as a new
     // lyrics verse. Only voice 0 is used, matching the usual convention of
     // writing lyrics under the main melodic line.
@@ -469,7 +601,8 @@ MuseScore {
             statusLabel.text = "Keine Partitur geöffnet.";
             statusLabel.color = "#a71a1a";
         } else {
-            selectionInfoLabel.text = curScore.selection.isRange
+            hasRangeSelection = curScore.selection.isRange;
+            selectionInfoLabel.text = hasRangeSelection
                 ? "Es ist nur ein Bereich markiert – nur dieser wird bearbeitet."
                 : "Keine Auswahl markiert – die gesamte Partitur wird bearbeitet.";
         }
