@@ -179,11 +179,11 @@ MuseScore {
             Layout.fillWidth: true
             opacity: 0.8
         }
-        // Some changes only exist score-wide; say so up front instead of
-        // locking single options.
+        // Staff lines can only be changed in whole measures, unlike the
+        // rest of what the plugin does to a selected range.
         Label {
             visible: root.hasRangeSelection
-            text: "Hinweis: Notenlinien und Hilfslinien ausblenden sowie den Linienabstand verringern geht nur für die gesamte Partitur. Bei einem markierten Bereich bleiben die Notenlinien unverändert."
+            text: "Hinweis: Notenlinien, Hilfslinien und Linienabstand werden immer für ganze Takte geändert. MuseScore markiert Anfang und Ende des Bereichs am Bildschirm (wird nicht gedruckt)."
             color: "#9a5b00"
             font.pixelSize: 11
             wrapMode: Text.WordWrap
@@ -388,6 +388,8 @@ MuseScore {
         // No explicit save step needed: each control's onToggled/onActivated
         // handler already writes straight into the Settings element above,
         // which persists it immediately.
+        // Read the selection only once, before any step changes the score.
+        var range = getProcessingRange();
         curScore.startCmd();
         try {
             // Each step runs independently: an error in one (as happened
@@ -395,24 +397,25 @@ MuseScore {
             // lyric creation too) must not prevent the other from running.
             if (settings.simplifyNotation) {
                 try {
-                    simplifyNotation();
+                    simplifyNotation(range);
                 } catch (e) {
                     console.log("Stick-Notation: Fehler beim Vereinfachen der Notation: " + e);
                 }
             }
-            if (settings.simplifyNotation && settings.reduceLineDistance
-                    && !curScore.selection.isRange) {
-                try {
-                    reduceLineDistance();
-                } catch (e) {
-                    console.log("Stick-Notation: Fehler beim Verringern des Linienabstands: " + e);
-                }
-            }
             if (settings.addSyllables) {
                 try {
-                    addSyllableLyrics();
+                    addSyllableLyrics(range);
                 } catch (e) {
                     console.log("Stick-Notation: Fehler beim Hinzufügen der Silben: " + e);
+                }
+            }
+            // Last, because it adds and removes score elements, while the
+            // steps above rely on the selection to find the range.
+            if (settings.simplifyNotation) {
+                try {
+                    changeStaffLines(range);
+                } catch (e) {
+                    console.log("Stick-Notation: Fehler beim Ändern der Notenlinien: " + e);
                 }
             }
         } finally {
@@ -435,21 +438,33 @@ MuseScore {
         if (!range.fullScore) {
             range.startStaff = curScore.selection.startStaff;
             range.endStaff = curScore.selection.endStaff;
-            var c = curScore.newCursor();
-            c.rewind(1); // 1 = selection start
-            range.startTick = c.tick;
-            c.rewind(2); // 2 = selection end
-            range.endTick = c.tick > range.startTick ? c.tick : -1;
+            // Ask the selection itself: a cursor only reports positions that
+            // have an element in its own track, which may be later than where
+            // the selection starts.
+            range.startTick = curScore.selection.startSegment.tick;
+            var end = curScore.selection.endSegment;
+            range.endTick = end && end.tick > range.startTick ? end.tick : -1;
         }
         return range;
+    }
+
+    // Puts the cursor at the beginning of the range in the given staff and
+    // voice. Cursor.rewind(1) (= selection start) can't be used for that: it
+    // always moves the cursor to the first voice of the first selected staff.
+    function rewindToRangeStart(cursor, range, staffIdx, voice) {
+        cursor.staffIdx = staffIdx;
+        cursor.voice = voice;
+        if (range.fullScore) {
+            cursor.rewind(0); // 0 = score start
+        } else {
+            cursor.rewindToTick(range.startTick);
+        }
     }
 
     // Hides clefs, key signatures and staff/ledger lines score-wide via
     // style settings (this does not touch pitch/tpc, so playback is
     // unaffected), and hides the accidental glyph on every altered note.
-    function simplifyNotation() {
-        var range = getProcessingRange();
-
+    function simplifyNotation(range) {
         // staffLineWidth/ledgerLineWidth/genClef/genKeysig are score-wide
         // style settings - the plugin API has no per-staff equivalent, so
         // applying them would hide staff lines/clefs on every instrument
@@ -467,13 +482,7 @@ MuseScore {
             style.setValue("staffLineWidth", 0.001);
             style.setValue("ledgerLineWidth", 0.001);
         }
-        // With a range selection, staff lines are left alone entirely.
-        // Both plugin-API paths to hiding them per staff/range are broken
-        // in MuseScore itself (confirmed via source, see project memory):
-        // StaffTypeChange crashes on creation (null StaffType pointer), and
-        // Staff.staffInvisible is silently a no-op when written - Staff::
-        // setProperty() has no case for Pid::STAFF_INVISIBLE at all, even
-        // though Staff::getProperty() reads it.
+        // With a range selection, changeStaffLines() hides the staff lines.
 
         // The style flags above are not reliable for clefs/key signatures
         // that are already laid out on the page, so hide every Clef and
@@ -499,9 +508,7 @@ MuseScore {
         var cursor = curScore.newCursor();
         for (var staffIdx = range.startStaff; staffIdx < range.endStaff; staffIdx++) {
             for (var voice = 0; voice < 4; voice++) {
-                cursor.staffIdx = staffIdx;
-                cursor.voice = voice;
-                cursor.rewind(range.fullScore ? 0 : 1); // 0 = score start, 1 = selection start
+                rewindToRangeStart(cursor, range, staffIdx, voice);
                 while (cursor.segment && (range.endTick === -1 || cursor.tick < range.endTick)) {
                     var el = cursor.element;
                     if (el && el.type === Element.CHORD) {
@@ -518,40 +525,100 @@ MuseScore {
         }
     }
 
-    // Sets the line distance of every staff. The plugin API can read a
-    // staff's line distance but not write it, so this goes through a staff
-    // type change in the first measure: MuseScore applies its properties
-    // there to the staff's base staff type, which keeps them after the
-    // element (and its on-screen marker) has been removed again.
-    function reduceLineDistance() {
-        var cursor = curScore.newCursor();
-        for (var staffIdx = 0; staffIdx < curScore.nstaves; staffIdx++) {
-            cursor.staffIdx = staffIdx;
-            cursor.voice = 0;
-            cursor.rewind(0); // 0 = score start
-            if (!cursor.segment || cursor.tick !== 0) continue;
+    // Changes the staff lines in a way the style settings can't: the line
+    // distance, and (for a range selection only, as the whole score is
+    // handled by simplifyNotation()) hiding the lines. Ledger lines follow
+    // the staff's visibility. Hiding needs MuseScore 4.6 or later.
+    function changeStaffLines(range) {
+        var properties = {};
+        if (settings.reduceLineDistance) properties.lineDistance = settings.lineDistance;
+        if (!range.fullScore) properties.staffInvisible = true;
+        if (Object.keys(properties).length > 0) changeStaffType(range, properties);
+    }
 
-            var change = newElement(Element.STAFFTYPE_CHANGE);
-            cursor.add(change);
-            // The order matters: a staff type change only gets its internal
-            // StaffType object when it is added to a measure. Writing any
-            // property before that crashes MuseScore.
-            change.lineDistance = settings.lineDistance;
-            removeElement(change);
+    // Applies staff type properties to the staves of the range, for all
+    // measures the range touches. The plugin API can't write them to a staff,
+    // so this goes through staff type changes: one in the first measure, and
+    // one behind the last measure that brings back what applied there before.
+    // Staff type changes already present are reused or updated.
+    function changeStaffType(range, properties) {
+        var measures = [];
+        for (var m = curScore.firstMeasure; m; m = m.nextMeasure) {
+            measures.push({ measure: m, tick: m.firstSegment.tick });
         }
+
+        var first = 0;
+        while (first + 1 < measures.length && measures[first + 1].tick <= range.startTick) first++;
+        var end = first + 1; // index of the first measure behind the range
+        while (end < measures.length
+               && (range.endTick === -1 || measures[end].tick < range.endTick)) end++;
+
+        for (var staffIdx = range.startStaff; staffIdx < range.endStaff; staffIdx++) {
+            // Must come first: a new staff type change copies whatever
+            // applies at its position right now, i.e. the unchanged values.
+            if (end < measures.length
+                    && staffTypeChangesIn(measures[end].measure, staffIdx).length === 0
+                    && !addStaffTypeChange(staffIdx, measures[end].tick)) {
+                continue;
+            }
+
+            for (var i = first; i < end; i++) {
+                var changes = staffTypeChangesIn(measures[i].measure, staffIdx);
+                var temporary = null;
+                if (i === first && changes.length === 0) {
+                    var added = addStaffTypeChange(staffIdx, measures[i].tick);
+                    if (!added) break;
+                    changes = [added];
+                    // In the first measure of the score the values end up in
+                    // the staff's base staff type, which keeps them after the
+                    // element (and its on-screen marker) is removed again.
+                    if (measures[i].tick === 0) temporary = added;
+                }
+                for (var c = 0; c < changes.length; c++) {
+                    for (var name in properties) changes[c][name] = properties[name];
+                }
+                if (temporary) removeElement(temporary);
+            }
+        }
+    }
+
+    function staffTypeChangesIn(measure, staffIdx) {
+        var found = [];
+        var elements = measure.elements;
+        for (var i = 0; i < elements.length; i++) {
+            if (elements[i].type === Element.STAFFTYPE_CHANGE
+                    && Math.floor(elements[i].track / 4) === staffIdx) {
+                found.push(elements[i]);
+            }
+        }
+        return found;
+    }
+
+    // Adds a staff type change to the measure starting at tick; returns null
+    // if that isn't possible.
+    function addStaffTypeChange(staffIdx, tick) {
+        var cursor = curScore.newCursor();
+        cursor.staffIdx = staffIdx;
+        cursor.voice = 0;
+        cursor.rewindToTick(tick);
+        if (!cursor.segment || cursor.tick !== tick) return null;
+
+        var change = newElement(Element.STAFFTYPE_CHANGE);
+        // A staff type change only gets its internal StaffType object when it
+        // is added to a measure. Writing any property before that crashes
+        // MuseScore.
+        cursor.add(change);
+        return change;
     }
 
     // Adds the solmization syllable of each chord's highest note as a new
     // lyrics verse. Only voice 0 is used, matching the usual convention of
     // writing lyrics under the main melodic line.
-    function addSyllableLyrics() {
+    function addSyllableLyrics(range) {
         var preset = currentPreset();
-        var range = getProcessingRange();
         var cursor = curScore.newCursor();
         for (var staffIdx = range.startStaff; staffIdx < range.endStaff; staffIdx++) {
-            cursor.staffIdx = staffIdx;
-            cursor.voice = 0;
-            cursor.rewind(range.fullScore ? 0 : 1); // 0 = score start, 1 = selection start
+            rewindToRangeStart(cursor, range, staffIdx, 0);
             while (cursor.segment && (range.endTick === -1 || cursor.tick < range.endTick)) {
                 var el = cursor.element;
                 if (el && el.type === Element.CHORD) {
