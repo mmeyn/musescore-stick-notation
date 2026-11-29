@@ -11,7 +11,7 @@ MuseScore {
     id: root
     title: "Stick-Notation"
     description: "Vereinfacht die Notenschrift (Notenlinien, Hilfslinien, Schlüssel, Vorzeichen, Versetzungszeichen ausblenden) und/oder ergänzt Solmisationssilben als Liedtext. Das Playback bleibt unverändert."
-    version: "1.0.0"
+    version: "1.1.0"
     pluginType: "dialog"
     requiresScore: true
 
